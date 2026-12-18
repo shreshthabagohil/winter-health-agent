@@ -1,0 +1,85 @@
+# Multi-condition INTERACTION triage rules — the differentiator.
+# These fire when a patient's known conditions or medications create
+# cross-condition risk that single-condition rules miss.
+#
+# HOW IT WORKS: the Step Functions workflow prepends the patient's profile
+# (conditions + medications) to the symptom text before calling the rules
+# engine, e.g. "patient conditions: respiratory, diabetic. medications:
+# prednisolone 10mg, metoprolol 50mg. symptoms: ..."
+# So these rules' all_of clauses can match medication names + symptoms.
+#
+# Sources: PMC7084124 (steroid-diabetes interaction), AAFP (beta-blocker
+# contraindications), ADA (sick-day rules), AHA (cold+cardiac), GINA
+# (aspirin-exacerbated respiratory disease).
+#
+# PROTOTYPE HEURISTIC: based on published clinical guidelines, NOT
+# clinically validated. Always pair with disclaimers.
+
+rules:
+  # --- RED: immediate danger from drug-condition interaction ---
+
+  - id: INTER-R1
+    condition: interaction
+    tier: RED
+    source: "ADA / PMC7084124 — corticosteroid-induced hyperglycaemia"
+    description: "Patient on steroids showing hyperglycaemia signs (steroids spike blood sugar → DKA risk in diabetics)"
+    all_of:
+      - any_of: ["steroid", "prednisone", "prednisolone", "dexamethasone", "methylprednisolone", "cortisone"]
+      - any_of: ["(very )?thirsty", "frequent(ly)? urinat", "peeing (a lot|often|frequently)", "blurr(y|ed) vision", "blood sugar.*(high|up|elevated|rising|300|400|500)", "sugar.*badh", "शुगर.*बढ़"]
+
+  - id: INTER-R2
+    condition: interaction
+    tier: RED
+    source: "GINA / AAFP — beta-blockers worsen bronchospasm"
+    description: "Patient on beta-blockers with acute breathing difficulty (beta-blockers block bronchodilator response)"
+    all_of:
+      - any_of: ["beta.?block", "metoprolol", "atenolol", "propranolol", "bisoprolol", "carvedilol"]
+      - any_of: ["wheez(e|ing)", "can.?t breathe", "difficulty breathing", "breathless", "chest tight", "saans nahi aa rahi", "सांस नहीं आ रही"]
+
+  - id: INTER-R3
+    condition: interaction
+    tier: RED
+    source: "GINA — aspirin-exacerbated respiratory disease (AERD)"
+    description: "Breathing difficulty after taking NSAIDs/aspirin (AERD affects ~7% of adult asthmatics)"
+    all_of:
+      - any_of: ["(took|taken|taking) (an? )?(ibuprofen|aspirin|diclofenac|brufen|combiflam|disprin)", "pain.?killer.*breath", "dard ki goli"]
+      - any_of: ["wheez(e|ing)", "breathless", "difficulty breathing", "can.?t breathe", "asthma.*(worse|flare|attack)", "saans phool"]
+
+  # --- AMBER: elevated cross-condition risk needing monitoring ---
+
+  - id: INTER-A1
+    condition: interaction
+    tier: AMBER
+    source: "ADA sick-day rules — infection destabilises blood sugar"
+    description: "Fever/infection in diabetic patient (blood sugar swings: DKA if high, hypo if not eating)"
+    all_of:
+      - any_of: ["diabet(ic|es)", "sugar (patient|problem|issue)", "madhumeh", "मधुमेह", "insulin", "metformin"]
+      - any_of: ["fever", "flu", "viral", "infection", "bukhar", "बुखार", "cold and cough"]
+
+  - id: INTER-A2
+    condition: interaction
+    tier: AMBER
+    source: "ADA / clinical pharmacology — beta-blockers mask hypoglycaemia"
+    description: "Patient on beta-blockers + diabetes: beta-blockers mask tachycardia and tremor, the main hypo warning signs"
+    all_of:
+      - any_of: ["beta.?block", "metoprolol", "atenolol", "propranolol", "bisoprolol", "carvedilol"]
+      - any_of: ["diabet(ic|es)", "sugar (patient|problem)", "insulin", "metformin", "madhumeh", "मधुमेह"]
+      - any_of: ["dizzy", "sweating", "confus", "weak", "shak(y|ing)", "unsteady", "hungry", "chakkar"]
+
+  - id: INTER-A3
+    condition: interaction
+    tier: AMBER
+    source: "AHA — cold weather increases cardiac event risk"
+    description: "Cold exposure with cardiac symptoms (cold causes vasoconstriction → blood pressure spike → cardiac stress)"
+    all_of:
+      - any_of: ["cold (weather|morning|outside|wind)", "went (out|outside) in (the )?cold", "thand mein", "ठंड में", "sardi"]
+      - any_of: ["chest (pain|tight|pressure|discomfort)", "heart (racing|pounding|flutter)", "breathless after (walk|exert|climb)", "seene mein dard", "सीने में दर्द"]
+
+  - id: INTER-A4
+    condition: interaction
+    tier: AMBER
+    source: "Clinical — steroid dose change + fluid retention risk"
+    description: "Increased steroid dose with swelling or weight gain (fluid retention → cardiac strain)"
+    all_of:
+      - any_of: ["(increased|higher|more|extra|doubled) (dose of )?(steroid|prednisone|prednisolone)", "(steroid|prednisone|prednisolone).*(increased|upped|raised|doubled)"]
+      - any_of: ["sw(ell|oll)(ing|en)", "ankle.*sw(ell|oll)", "feet.*sw(ell|oll)", "face.*puff(y|ed)", "weight gain", "bloat(ed|ing)", "fluid", "paer.*sooj", "पैर.*सूज"]

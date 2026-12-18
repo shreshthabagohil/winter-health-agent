@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "functions" / "triage"))
 from triage_engine import TIER_ORDER, load_rules, triage  # noqa: E402
 
 ALL_RULES = load_rules()
-_PREFIX_TO_CONDITION = {"RESP": "respiratory", "CARD": "cardiac", "DIAB": "diabetic", "VIRAL": "viral"}
+_PREFIX_TO_CONDITION = {"RESP": "respiratory", "CARD": "cardiac", "DIAB": "diabetic", "VIRAL": "viral", "INTER": "interaction"}
 
 # Each case: (rule_id, text, vitals, should_match, expected_tier)
 # `should_match` False = this rule must NOT fire on this input (negative case).
@@ -113,6 +113,21 @@ CASES = [
     ("VIRAL-A2", "Fever for the past 4 days and not going down", {}, True, "AMBER"),
     ("VIRAL-A3", "High temperature and red spots on the body", {}, True, "AMBER"),
     ("VIRAL-A4", "Body ache, high fever 103, and chills shivering", {}, True, "AMBER"),
+
+    # --- INTER-R1: steroids + hyperglycaemia -----------------------------------
+    ("INTER-R1", "medications: prednisone. symptoms: very thirsty and peeing a lot", {}, True, "RED"),
+    ("INTER-R1", "on dexamethasone, blurry vision and frequent urination", {}, True, "RED"),
+    ("INTER-R1", "symptoms: very thirsty and urinating a lot today", {}, False, "GREEN"),
+
+    # --- INTER-R2: beta-blockers + bronchospasm --------------------------------
+    ("INTER-R2", "takes metoprolol, started wheezing badly tonight", {}, True, "RED"),
+    ("INTER-R2", "medications: atenolol. can't breathe properly", {}, True, "RED"),
+    ("INTER-R2", "wheezing tonight, no medications", {}, False, "GREEN"),
+
+    # --- INTER-R3: NSAIDs + respiratory disease --------------------------------
+    ("INTER-R3", "took ibuprofen for headache, now wheezing badly", {}, True, "RED"),
+    ("INTER-R3", "taken aspirin and now breathless", {}, True, "RED"),
+    ("INTER-R3", "wheezing after cold exposure, no painkillers", {}, False, "GREEN"),
 
     # --- Pure GREEN baselines (no trigger words at all) -------------------------
     ("GREEN-1", "I just feel a little tired today, nothing else.", {}, False, "GREEN"),
