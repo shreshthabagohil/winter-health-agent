@@ -1,0 +1,115 @@
+# Respiratory triage rules (asthma/COPD flare vs winter viral infection vs pneumonia)
+# Sources: GINA 2024 (Global Initiative for Asthma) severe-exacerbation criteria,
+#          AAFP acute asthma exacerbation guidance.
+# Input: free text is already machine-translated to English upstream (Step Functions
+# Translate step) before these rules run, plus optional structured vitals.
+# tier: GREEN (default, no match) < AMBER < RED
+#
+# DEFENSE IN DEPTH - local-language patterns: a few RED rules below also carry
+# Hindi (romanised + Devanagari) and Gujarati phrases, so a RED symptom is not
+# missed outright if the upstream Translate step fails or is skipped. These are
+# a BACKSTOP, not the primary path - the primary, fully-tested path is still
+# Transcribe -> Translate -> English -> these rules. The local-language phrases
+# are best-effort (common, high-confidence terms only) and have NOT been
+# reviewed by a native speaker - verify with one (e.g. the family member in
+# Gujarat) before relying on this layer. Where confidence was too low for a
+# nuanced phrase (e.g. "silent chest", "can't speak full sentences" in
+# Gujarati), no local-language pattern was added rather than guess.
+
+rules:
+  - id: RESP-R1
+    condition: respiratory
+    tier: RED
+    source: "GINA 2024 severe exacerbation criteria"
+    description: "Cannot speak full sentences / speaks in single words"
+    any_of:
+      - "can.?t speak (a )?full sentenc"
+      - "only (saying|speaking) (one|single) word"
+      - "speaking in (single|one|broken) words?"
+      - "unable to (complete|finish) a sentence"
+      - "cannot talk properly because of breathing"
+      # Hindi (romanised + Devanagari), best-effort - see file header note
+      - "saans phool rahi hai aur baat nahi kar pa raha"
+      - "सांस फूल रही है और बात नहीं कर पा रहा"
+
+  - id: RESP-R2
+    condition: respiratory
+    tier: RED
+    source: "AAFP acute asthma exacerbation red flags"
+    description: "No relief after reliever inhaler (salbutamol/albuterol)"
+    any_of:
+      - "inhaler (is )?not (working|helping)"
+      - "no relief after (using )?(the )?inhaler"
+      - "used (the )?inhaler (but|and) (still|no) (better|relief)"
+      - "salbutamol (not|isn.?t) (helping|working)"
+      - "puffs? (of inhaler )?(not|didn.?t) help"
+
+  - id: RESP-R3
+    condition: respiratory
+    tier: RED
+    source: "GINA 2024 / AAFP life-threatening signs"
+    description: "Cyanosis (blue lips/face) or drowsiness/confusion"
+    any_of:
+      - "blue lips"
+      - "lips (are )?turning blue"
+      - "face (looks|turning) blue"
+      - "drowsy"
+      - "confus(ed|ion)"
+      - "not responding (properly|normally)"
+      - "very sleepy and hard to wake"
+      # Hindi/Gujarati, best-effort - see file header note
+      - "hoth neela"
+      - "होंठ नीले"
+      - "behosh"
+      - "बेहोश"
+
+  - id: RESP-R4
+    condition: respiratory
+    tier: RED
+    source: "GINA 2024 severe exacerbation vital thresholds"
+    description: "Critical vitals: SpO2<92%, or peak flow <50% personal best, or respiratory rate >30/min"
+    vitals_any:
+      - {field: spo2, op: "<", value: 92}
+      - {field: peak_flow_pct, op: "<", value: 50}
+      - {field: resp_rate, op: ">", value: 30}
+
+  - id: RESP-R5
+    condition: respiratory
+    tier: RED
+    source: "GINA 2024 life-threatening signs"
+    description: "Silent chest (too little air movement to wheeze) while still struggling"
+    any_of:
+      - "silent chest"
+      - "no wheez(e|ing) but still (struggling|fighting) to breathe"
+      - "can.?t hear (any )?wheez(e|ing).*breathless"
+
+  - id: RESP-A1
+    condition: respiratory
+    tier: AMBER
+    source: "Clinical overlap: winter viral infection vs flare (PRD problem statement)"
+    description: "Fever + breathlessness + cough lasting more than 3 days (possible infection, not just a flare)"
+    all_of:
+      - any_of: ["fever", "high temperature", "feeling feverish"]
+      - any_of: ["breathless", "shortness of breath", "difficulty breathing"]
+      - any_of: ["cough.*(days|day)", "coughing for (several|many|[3-9]) days", "cough.*(three|3) days"]
+
+  - id: RESP-A2
+    condition: respiratory
+    tier: AMBER
+    source: "AAFP — increasing reliever use is an escalation signal"
+    description: "Needing the reliever inhaler more often than usual"
+    any_of:
+      - "(using|needing|needed) (the |his |her |my )?inhaler.*more than usual"
+      - "(needing|needed).*inhaler (many|several) times today"
+      - "taking (more|extra) puffs? than normal"
+
+  - id: RESP-A3
+    condition: respiratory
+    tier: AMBER
+    source: "GINA — mild-moderate exacerbation signs"
+    description: "Mild wheeze/cough or tight chest, worse than a normal day but no red flags"
+    any_of:
+      - "wheez(e|ing) (a )?(bit|little) more than usual"
+      - "chest feels tight"
+      - "coughing more than usual"
+      - "a bit more breathless than normal"

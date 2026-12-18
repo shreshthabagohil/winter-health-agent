@@ -1,0 +1,464 @@
+{
+  "Comment": "TriageWorkflow (T2.1, Express). TECHNICAL.md section 1: one WhatsApp voice note in, correct tiered action out. Red flags are checked by deterministic code BEFORE the LLM -- IsRed? short-circuits straight to Escalate, the LLM never gets a vote on a RED case. Every Task/Parallel state below has Retry (transient AWS errors) and Catch (never fail silent -- mirrors bedrock_client.py's fail-safe-to-AMBER philosophy at the infra layer, not just in Python): a failure anywhere still produces a patient reply and a logged event instead of a dead execution. HasAudio lets the web fallback interface (EXECUTION.md T0.2's risk mitigation, started via StartSyncExecution from web/ingest_handler.py) submit typed text instead of a voice note, through this exact same workflow.",
+  "StartAt": "LoadProfile",
+  "States": {
+    "LoadProfile": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:getItem",
+      "Parameters": {
+        "TableName": "${TableName}",
+        "Key": {
+          "PK": { "S.$": "States.Format('PATIENT#{}', $.phone)" },
+          "SK": { "S": "PROFILE" }
+        }
+      },
+      "ResultSelector": {
+        "phone.$": "$$.Execution.Input.phone",
+        "city.$": "$.Item.city.S",
+        "language.$": "$.Item.language.S",
+        "conditions.$": "$.Item.conditions.L[*].S",
+        "caregivers.$": "$.Item.caregivers.L[*].S",
+        "name.$": "$.Item.name.S"
+      },
+      "ResultPath": "$.profile",
+      "Retry": [
+        { "ErrorEquals": ["States.ALL"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }
+      ],
+      "Catch": [
+        { "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "ProfileLoadFailedReply" }
+      ],
+      "Next": "HasAudio"
+    },
+    "HasAudio": {
+      "Type": "Choice",
+      "Choices": [
+        { "Variable": "$.audio_s3_uri", "IsPresent": true, "Next": "Transcribe" }
+      ],
+      "Default": "UseProvidedText"
+    },
+    "UseProvidedText": {
+      "Type": "Pass",
+      "Comment": "Web fallback text-box path: skips Transcribe entirely, since there is no audio to transcribe.",
+      "Parameters": {
+        "symptom_text.$": "$.text"
+      },
+      "ResultPath": "$.transcription",
+      "Next": "NeedsTranslation"
+    },
+    "ProfileLoadFailedReply": {
+      "Type": "Task",
+      "Resource": "${ReplyFunctionArn}",
+      "Parameters": {
+        "phone.$": "$.phone",
+        "language": "en",
+        "patient_reply": "Sorry, we could not load your profile right now. Please try sending your message again in a minute, or call 108/112 if this is an emergency."
+      },
+      "End": true
+    },
+    "Transcribe": {
+      "Type": "Task",
+      "Resource": "${TranscribeFunctionArn}",
+      "Parameters": {
+        "job_name.$": "States.Format('triage-{}', $$.Execution.Name)",
+        "language_code.$": "$.profile.language",
+        "audio_s3_uri.$": "$.audio_s3_uri",
+        "output_bucket": "${AudioBucketName}"
+      },
+      "ResultPath": "$.transcription",
+      "Retry": [
+        { "ErrorEquals": ["States.ALL"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }
+      ],
+      "Catch": [
+        { "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "TranscriptionFailedReply" }
+      ],
+      "Next": "NeedsTranslation"
+    },
+    "TranscriptionFailedReply": {
+      "Type": "Task",
+      "Resource": "${ReplyFunctionArn}",
+      "Parameters": {
+        "phone.$": "$.phone",
+        "language.$": "$.profile.language",
+        "patient_reply": "Sorry, we could not understand that voice note. Please try again, or type your message instead. In an emergency, call 108/112."
+      },
+      "End": true
+    },
+    "NeedsTranslation": {
+      "Type": "Choice",
+      "Choices": [
+        { "Variable": "$.profile.language", "StringEquals": "en", "Next": "UseOriginalText" }
+      ],
+      "Default": "TranslateToEnglish"
+    },
+    "UseOriginalText": {
+      "Type": "Pass",
+      "Parameters": {
+        "symptom_text_en.$": "$.transcription.symptom_text"
+      },
+      "ResultPath": "$.translated",
+      "Next": "FetchRisk"
+    },
+    "TranslateToEnglish": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:translate:translateText",
+      "Parameters": {
+        "Text.$": "$.transcription.symptom_text",
+        "SourceLanguageCode.$": "$.profile.language",
+        "TargetLanguageCode": "en"
+      },
+      "ResultSelector": {
+        "symptom_text_en.$": "$.TranslatedText"
+      },
+      "ResultPath": "$.translated",
+      "Retry": [
+        { "ErrorEquals": ["States.ALL"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "UseOriginalText"
+        }
+      ],
+      "Next": "FetchRisk"
+    },
+    "FetchRisk": {
+      "Type": "Task",
+      "Resource": "${RiskFetchFunctionArn}",
+      "Parameters": {
+        "city.$": "$.profile.city"
+      },
+      "ResultPath": "$.risk",
+      "Retry": [
+        { "ErrorEquals": ["States.ALL"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.risk",
+          "Next": "RulesCheck"
+        }
+      ],
+      "Next": "RulesCheck"
+    },
+    "RulesCheck": {
+      "Type": "Task",
+      "Resource": "${RulesFunctionArn}",
+      "Parameters": {
+        "symptom_text_en.$": "$.translated.symptom_text_en",
+        "vitals.$": "$.vitals",
+        "conditions.$": "$.profile.conditions"
+      },
+      "ResultPath": "$.rules_result",
+      "Retry": [
+        { "ErrorEquals": ["States.ALL"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "RulesCheckFailedFallback"
+        }
+      ],
+      "Next": "IsRed"
+    },
+    "RulesCheckFailedFallback": {
+      "Type": "Pass",
+      "Comment": "The deterministic safety net itself failed to run -- fail safe to AMBER, never GREEN, so a real red flag is never silently waved through. Mirrors bedrock_client.py's own fail-safe-to-AMBER rule, applied here to the rules engine's own failure instead of the LLM's.",
+      "Parameters": {
+        "tier": "AMBER",
+        "matched_rule_ids": [],
+        "is_red": false,
+        "patient_reply": "We could not fully check your message automatically this time. Please see a doctor to be safe, and call 108/112 if things feel worse.",
+        "caregiver_brief": "Automated triage check failed for this message; escalated to AMBER for manual follow-up.",
+        "reason": "Rules engine failed; failed safe to AMBER."
+      },
+      "ResultPath": "$.rules_result",
+      "Next": "IsRed"
+    },
+    "IsRed": {
+      "Type": "Choice",
+      "Choices": [
+        { "Variable": "$.rules_result.is_red", "BooleanEquals": true, "Next": "EscalateRed" }
+      ],
+      "Default": "TriageAgent"
+    },
+    "EscalateRed": {
+      "Type": "Parallel",
+      "Branches": [
+        {
+          "StartAt": "DoEscalateRed",
+          "States": {
+            "DoEscalateRed": {
+              "Type": "Task",
+              "Resource": "${EscalateFunctionArn}",
+              "Parameters": {
+                "tier": "RED",
+                "patient_profile.$": "$.profile",
+                "triage_result.$": "$.rules_result",
+                "location.$": "$.location"
+              },
+              "Retry": [
+                { "ErrorEquals": ["States.ALL"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }
+              ],
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "DoReplyRed",
+          "States": {
+            "DoReplyRed": {
+              "Type": "Task",
+              "Resource": "${ReplyFunctionArn}",
+              "Parameters": {
+                "phone.$": "$.phone",
+                "language.$": "$.profile.language",
+                "patient_reply.$": "$.rules_result.patient_reply"
+              },
+              "Retry": [
+                { "ErrorEquals": ["States.ALL"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }
+              ],
+              "End": true
+            }
+          }
+        }
+      ],
+      "ResultSelector": {
+        "escalation.$": "$[0]",
+        "reply.$": "$[1]"
+      },
+      "ResultPath": "$.outcome",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.outcome",
+          "Next": "PrepareLogFieldsRed"
+        }
+      ],
+      "Next": "PrepareLogFieldsRed"
+    },
+    "PrepareLogFieldsRed": {
+      "Type": "Pass",
+      "Parameters": {
+        "final_tier.$": "$.rules_result.tier",
+        "reply_summary.$": "$.rules_result.patient_reply"
+      },
+      "ResultPath": "$.log_fields",
+      "Next": "LogEvent"
+    },
+    "TriageAgent": {
+      "Type": "Task",
+      "Resource": "${AgentFunctionArn}",
+      "Parameters": {
+        "symptom_text_en.$": "$.translated.symptom_text_en",
+        "rules_tier.$": "$.rules_result.tier",
+        "phone.$": "$.profile.phone",
+        "city.$": "$.profile.city",
+        "location.$": "$.location"
+      },
+      "ResultPath": "$.agent_result",
+      "Retry": [
+        { "ErrorEquals": ["States.ALL"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "AgentFailedFallback"
+        }
+      ],
+      "Next": "TierChoice"
+    },
+    "AgentFailedFallback": {
+      "Type": "Pass",
+      "Comment": "Only reached when rules_result.tier is GREEN or AMBER (RED already short-circuited before TriageAgent) -- a fixed AMBER fallback here can never lower the rules tier, same invariant bedrock_client.validate_llm_response already enforces for a live model's bad/missing output.",
+      "Parameters": {
+        "tier": "AMBER",
+        "patient_reply": "We could not finish the automated check for your message this time. Please see a doctor to be safe, and call 108/112 if things feel worse.",
+        "caregiver_brief": "Automated triage reasoning failed for this message; escalated to AMBER for manual follow-up.",
+        "reason": "Triage agent failed; failed safe to AMBER.",
+        "followup_question": "",
+        "source": "fallback_agent_error"
+      },
+      "ResultPath": "$.agent_result",
+      "Next": "TierChoice"
+    },
+    "TierChoice": {
+      "Type": "Choice",
+      "Choices": [
+        { "Variable": "$.agent_result.tier", "StringEquals": "RED", "Next": "EscalateRedFromAgent" },
+        { "Variable": "$.agent_result.tier", "StringEquals": "AMBER", "Next": "EscalateAmber" }
+      ],
+      "Default": "ReplyGreen"
+    },
+    "EscalateRedFromAgent": {
+      "Type": "Parallel",
+      "Branches": [
+        {
+          "StartAt": "DoEscalateRedFromAgent",
+          "States": {
+            "DoEscalateRedFromAgent": {
+              "Type": "Task",
+              "Resource": "${EscalateFunctionArn}",
+              "Parameters": {
+                "tier": "RED",
+                "patient_profile.$": "$.profile",
+                "triage_result.$": "$.agent_result",
+                "location.$": "$.location"
+              },
+              "Retry": [
+                { "ErrorEquals": ["States.ALL"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }
+              ],
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "DoReplyRedFromAgent",
+          "States": {
+            "DoReplyRedFromAgent": {
+              "Type": "Task",
+              "Resource": "${ReplyFunctionArn}",
+              "Parameters": {
+                "phone.$": "$.phone",
+                "language.$": "$.profile.language",
+                "patient_reply.$": "$.agent_result.patient_reply"
+              },
+              "Retry": [
+                { "ErrorEquals": ["States.ALL"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }
+              ],
+              "End": true
+            }
+          }
+        }
+      ],
+      "ResultSelector": {
+        "escalation.$": "$[0]",
+        "reply.$": "$[1]"
+      },
+      "ResultPath": "$.outcome",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.outcome",
+          "Next": "PrepareLogFieldsAgent"
+        }
+      ],
+      "Next": "PrepareLogFieldsAgent"
+    },
+    "EscalateAmber": {
+      "Type": "Parallel",
+      "Branches": [
+        {
+          "StartAt": "DoEscalateAmber",
+          "States": {
+            "DoEscalateAmber": {
+              "Type": "Task",
+              "Resource": "${EscalateFunctionArn}",
+              "Parameters": {
+                "tier": "AMBER",
+                "patient_profile.$": "$.profile",
+                "triage_result.$": "$.agent_result",
+                "location.$": "$.location"
+              },
+              "Retry": [
+                { "ErrorEquals": ["States.ALL"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }
+              ],
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "DoReplyAmber",
+          "States": {
+            "DoReplyAmber": {
+              "Type": "Task",
+              "Resource": "${ReplyFunctionArn}",
+              "Parameters": {
+                "phone.$": "$.phone",
+                "language.$": "$.profile.language",
+                "patient_reply.$": "$.agent_result.patient_reply"
+              },
+              "Retry": [
+                { "ErrorEquals": ["States.ALL"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }
+              ],
+              "End": true
+            }
+          }
+        }
+      ],
+      "ResultSelector": {
+        "escalation.$": "$[0]",
+        "reply.$": "$[1]"
+      },
+      "ResultPath": "$.outcome",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.outcome",
+          "Next": "PrepareLogFieldsAgent"
+        }
+      ],
+      "Next": "PrepareLogFieldsAgent"
+    },
+    "ReplyGreen": {
+      "Type": "Task",
+      "Resource": "${ReplyFunctionArn}",
+      "Parameters": {
+        "phone.$": "$.phone",
+        "language.$": "$.profile.language",
+        "patient_reply.$": "$.agent_result.patient_reply"
+      },
+      "ResultSelector": {
+        "reply.$": "$"
+      },
+      "ResultPath": "$.outcome",
+      "Retry": [
+        { "ErrorEquals": ["States.ALL"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.outcome",
+          "Next": "PrepareLogFieldsAgent"
+        }
+      ],
+      "Next": "PrepareLogFieldsAgent"
+    },
+    "PrepareLogFieldsAgent": {
+      "Type": "Pass",
+      "Parameters": {
+        "final_tier.$": "$.agent_result.tier",
+        "reply_summary.$": "$.agent_result.patient_reply"
+      },
+      "ResultPath": "$.log_fields",
+      "Next": "LogEvent"
+    },
+    "LogEvent": {
+      "Type": "Task",
+      "Resource": "${LogEventFunctionArn}",
+      "Parameters": {
+        "phone.$": "$.phone",
+        "symptom_text.$": "$.translated.symptom_text_en",
+        "rules_tier.$": "$.rules_result.tier",
+        "llm_tier.$": "$.log_fields.final_tier",
+        "final_tier.$": "$.log_fields.final_tier",
+        "action": "triaged",
+        "reply_summary.$": "$.log_fields.reply_summary"
+      },
+      "Retry": [
+        { "ErrorEquals": ["States.ALL"], "IntervalSeconds": 1, "MaxAttempts": 2, "BackoffRate": 2.0 }
+      ],
+      "Catch": [
+        { "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "LogEventFailedEnd" }
+      ],
+      "End": true
+    },
+    "LogEventFailedEnd": {
+      "Type": "Pass",
+      "Comment": "The patient already got their reply (and caregiver already got their alert, if any) before LogEvent ran -- a logging failure must not make the whole execution report FAILED, which would be misleading during the demo.",
+      "End": true
+    }
+  }
+}

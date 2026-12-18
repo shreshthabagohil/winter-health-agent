@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Winter Health Triage -- Web Fallback</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 480px; margin: 2rem auto; padding: 0 1rem; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 5rem; }
+  button { padding: 0.6rem 1rem; margin-top: 0.5rem; font-size: 1rem; }
+  #result { margin-top: 1.5rem; padding: 1rem; border-radius: 8px; white-space: pre-wrap; }
+  .GREEN { background: #e6f4ea; }
+  .AMBER { background: #fff4e5; }
+  .RED { background: #fdecea; font-weight: bold; }
+  .disclaimer { font-size: 0.8rem; color: #555; margin-top: 2rem; }
+</style>
+</head>
+<body>
+  <h1>Winter Health Triage</h1>
+  <p>Web fallback interface -- use this if WhatsApp isn't available. Not medical advice; in an emergency call 108/112.</p>
+
+  <label for="phone">Patient phone (as seeded in the demo)</label><br />
+  <input id="phone" type="text" placeholder="+91..." style="width:100%" /><br /><br />
+
+  <label for="text">Describe your symptoms</label><br />
+  <textarea id="text" placeholder="e.g. I have a fever and I'm breathless, with a cough for 3 days."></textarea><br />
+  <button id="submitText">Send</button>
+  <button id="record">Record voice note</button>
+  <span id="recordStatus"></span>
+
+  <div id="result" style="display:none"></div>
+
+  <p class="disclaimer">
+    This is triage support, not medical advice. All clinical data used is real
+    (AQI, weather, outbreak data, GINA/AAFP/ADA/AHA rules); the 108 ambulance
+    dial in a RED alert is simulated for this demo only.
+  </p>
+
+<script>
+const API_BASE = window.TRIAGE_API_BASE || ""; // set before deploy, e.g. https://xxxx.execute-api.ap-south-1.amazonaws.com
+
+function showResult(data) {
+  const el = document.getElementById("result");
+  el.style.display = "block";
+  el.className = data.final_tier || "";
+  el.textContent = data.error
+    ? `Error: ${data.error}`
+    : `Tier: ${data.final_tier}\n\n${data.reply_summary || ""}`;
+}
+
+async function submitToWorkflow(body) {
+  const resp = await fetch(`${API_BASE}/triage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  showResult(await resp.json());
+}
+
+document.getElementById("submitText").addEventListener("click", () => {
+  const phone = document.getElementById("phone").value.trim();
+  const text = document.getElementById("text").value.trim();
+  if (!phone || !text) {
+    showResult({ error: "Enter both a phone number and a message." });
+    return;
+  }
+  submitToWorkflow({ phone, text });
+});
+
+let mediaRecorder, chunks = [];
+document.getElementById("record").addEventListener("click", async () => {
+  const phone = document.getElementById("phone").value.trim();
+  if (!phone) {
+    showResult({ error: "Enter a phone number first." });
+    return;
+  }
+  const status = document.getElementById("recordStatus");
+  if (!mediaRecorder || mediaRecorder.state === "inactive") {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    mediaRecorder = new MediaRecorder(stream);
+    chunks = [];
+    mediaRecorder.ondataavailable = (e) => chunks.push(e.data);
+    mediaRecorder.onstop = async () => {
+      status.textContent = "uploading...";
+      const blob = new Blob(chunks, { type: "audio/webm" });
+      const urlResp = await fetch(`${API_BASE}/upload-url`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone }),
+      });
+      const { put_url, audio_s3_uri } = await urlResp.json();
+      await fetch(put_url, { method: "PUT", headers: { "Content-Type": "audio/webm" }, body: blob });
+      status.textContent = "processing...";
+      await submitToWorkflow({ phone, audio_s3_uri });
+      status.textContent = "";
+    };
+    mediaRecorder.start();
+    status.textContent = "recording... click again to stop";
+    event.target.textContent = "Stop recording";
+  } else {
+    mediaRecorder.stop();
+    event.target.textContent = "Record voice note";
+  }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,55 @@
+# Cardiac triage rules (breadth, not depth — winter cardiac-event risk ~20% higher in India).
+# Sources: AHA (American Heart Association) heart-attack warning signs,
+#          general ACC/AHA chest-pain red-flag teaching used in triage/first-aid training.
+#
+# DEFENSE IN DEPTH - local-language patterns: see respiratory.yaml's header
+# note. Same caveat applies here - best-effort, common terms only, not
+# reviewed by a native speaker, backstop only (primary path is Translate).
+
+rules:
+  - id: CARD-R1
+    condition: cardiac
+    tier: RED
+    source: "AHA heart attack warning signs"
+    description: "Chest pain/pressure plus an accompanying red-flag symptom (sweating, breathlessness, radiating pain)"
+    all_of:
+      - any_of: ["chest pain", "chest pressure", "chest tightness", "heaviness in (the )?chest", "squeezing (feeling )?in (the )?chest", "seene mein dard", "सीने में दर्द", "chhati ma dukhavo"]
+      - any_of: ["sweating", "cold sweat", "breathless", "shortness of breath", "radiat(e|ing|es) to (the )?(left )?arm", "pain in (the )?jaw", "jaw pain", "pain (going|spreading) (down|to) (the )?arm", "paseena", "पसीना"]
+
+  - id: CARD-R2
+    condition: cardiac
+    tier: RED
+    source: "AHA — unrelenting chest pain is an emergency sign"
+    description: "Severe chest pain lasting more than 15 minutes"
+    any_of:
+      - "chest pain.*(15|twenty|20|thirty|30) minutes"
+      - "chest pain (that )?(has lasted|lasting|won.?t go away) for (more than )?(15|twenty|20|thirty|30)"
+      - "severe chest pain that (hasn.?t|has not) stopped"
+
+  - id: CARD-R3
+    condition: cardiac
+    tier: RED
+    source: "AHA — syncope with chest symptoms is an emergency sign"
+    description: "Chest pain with fainting or loss of consciousness"
+    all_of:
+      - any_of: ["chest pain", "chest pressure", "chest tightness", "seene mein dard", "सीने में दर्द", "chhati ma dukhavo"]
+      - any_of: ["faint(ed|ing)?", "lost consciousness", "blacked out", "passed out", "behosh", "बेहोश"]
+
+  - id: CARD-A1
+    condition: cardiac
+    tier: AMBER
+    source: "PRD scope note — isolated mild limb symptom, notify family and see a doctor"
+    description: "Isolated mild left-arm ache with no chest symptoms"
+    all_of:
+      - any_of: ["left arm.*ach(e|ing)", "mild pain in (the )?left arm", "left arm (feels|is) sore"]
+      - not_any_of: ["chest pain", "chest pressure", "chest tightness", "breathless", "shortness of breath"]
+
+  - id: CARD-A2
+    condition: cardiac
+    tier: AMBER
+    source: "Stable angina pattern — advise doctor visit, not an emergency by itself"
+    description: "Mild chest tightness only during exertion, resolves with rest"
+    any_of:
+      - "chest (feels )?tight(ness)? (only )?when (i )?(walk|exert|exercise)"
+      - "tightness.*goes away (when|after) (i )?rest"
+      - "mild chest discomfort.*(better|goes away) with rest"

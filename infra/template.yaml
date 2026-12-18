@@ -1,0 +1,476 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Winter Family Health Triage Agent -- TriageWorkflow (T2.1), reply/language
+  layer (T2.2), caregiver escalation (T2.3) and proactive risk check-ins
+  (T2.4). SAM CLI per TECHNICAL.md section 2 (organisers prefer SAM over CDK).
+
+  Packaging note: every Lambda here imports its sibling modules by bare name
+  (e.g. `from triage_engine import triage`), matching the flat layout the
+  Brain/Data threads already built and tested against (see
+  functions/*/*.py and tests/*.py, which `sys.path.insert` the exact
+  directories they need). The SharedCode layer below mounts every shared
+  functions/ subdirectory at /opt/python/<name> and each function's
+  PYTHONPATH environment variable lists the ones it needs, so this works
+  without refactoring 150+ already-tested modules into Python packages
+  under event time pressure. Re-verify `sam build`'s zipped layer layout
+  once real AWS access exists (T0.3) -- layer packaging is the one part of
+  this template that could not be dry-run in this sandbox.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 30
+    MemorySize: 256
+    Architectures: [arm64]
+    Tracing: Active
+
+Parameters:
+  WaqiToken:
+    Type: String
+    NoEcho: true
+    Default: ""
+  OwmApiKey:
+    Type: String
+    NoEcho: true
+    Default: ""
+
+Resources:
+  # --- Shared storage (T1.3 table, T2.1 audio bucket) -----------------------
+
+  TriageTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${AWS::StackName}-triage"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  AudioBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-audio-${AWS::AccountId}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireVoiceNotesAfter7Days
+            Status: Enabled
+            ExpirationInDays: 7
+
+  SharedCodeLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: !Sub "${AWS::StackName}-shared"
+      ContentUri: ../functions
+      CompatibleRuntimes: [python3.12]
+    Metadata:
+      BuildMethod: python3.12
+
+  # --- TriageWorkflow Lambdas (T2.1) -----------------------------------------
+
+  TranscribeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../functions/workflow
+      Handler: transcribe_handler.lambda_handler
+      Timeout: 90  # polls StartTranscriptionJob->GetTranscriptionJob (~30s+), Globals' 30s is too tight
+      Layers: [!Ref SharedCodeLayer]
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [transcribe:StartTranscriptionJob, transcribe:GetTranscriptionJob]
+              Resource: "*"
+            - Effect: Allow
+              Action: [s3:GetObject]
+              Resource: !Sub "${AudioBucket.Arn}/*"
+
+  RiskFetchFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../functions/workflow
+      Handler: risk_fetch_handler.lambda_handler
+      Layers: [!Ref SharedCodeLayer]
+      Environment:
+        Variables:
+          PYTHONPATH: /opt/python/common:/opt/python/risk
+          DDB_TABLE_NAME: !Ref TriageTable
+          WAQI_TOKEN: !Ref WaqiToken
+          OWM_API_KEY: !Ref OwmApiKey
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref TriageTable }
+
+  RulesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../functions/workflow
+      Handler: rules_handler.lambda_handler
+      Layers: [!Ref SharedCodeLayer]
+      Environment:
+        Variables:
+          PYTHONPATH: /opt/python/triage
+
+  AgentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../functions/workflow
+      Handler: agent_handler.lambda_handler
+      Timeout: 60
+      Layers: [!Ref SharedCodeLayer]
+      Environment:
+        Variables:
+          PYTHONPATH: /opt/python/triage
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [bedrock:InvokeModel, bedrock:ApplyGuardrail]
+              Resource: "*"
+
+  ReplyFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../functions/workflow
+      Handler: reply_handler.lambda_handler
+      Layers: [!Ref SharedCodeLayer]
+      Environment:
+        Variables:
+          PYTHONPATH: /opt/python/reply
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [polly:SynthesizeSpeech, translate:TranslateText]
+              Resource: "*"
+
+  EscalateFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../functions/workflow
+      Handler: escalate_handler.lambda_handler
+      Layers: [!Ref SharedCodeLayer]
+      Environment:
+        Variables:
+          PYTHONPATH: /opt/python/common:/opt/python/escalation:/opt/python/reply
+          DDB_TABLE_NAME: !Ref TriageTable
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref TriageTable }
+        - Statement:
+            - Effect: Allow
+              Action: [polly:SynthesizeSpeech, translate:TranslateText]
+              Resource: "*"
+
+  LogEventFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../functions/workflow
+      Handler: log_event_handler.lambda_handler
+      Layers: [!Ref SharedCodeLayer]
+      Environment:
+        Variables:
+          PYTHONPATH: /opt/python/common
+          DDB_TABLE_NAME: !Ref TriageTable
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref TriageTable }
+
+  TriageWorkflow:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub "${AWS::StackName}-TriageWorkflow"
+      Type: EXPRESS
+      DefinitionUri: statemachine/triage_workflow.asl.json
+      DefinitionSubstitutions:
+        TableName: !Ref TriageTable
+        AudioBucketName: !Ref AudioBucket
+        TranscribeFunctionArn: !GetAtt TranscribeFunction.Arn
+        RiskFetchFunctionArn: !GetAtt RiskFetchFunction.Arn
+        RulesFunctionArn: !GetAtt RulesFunction.Arn
+        AgentFunctionArn: !GetAtt AgentFunction.Arn
+        ReplyFunctionArn: !GetAtt ReplyFunction.Arn
+        EscalateFunctionArn: !GetAtt EscalateFunction.Arn
+        LogEventFunctionArn: !GetAtt LogEventFunction.Arn
+      Logging:
+        Level: ALL
+        IncludeExecutionData: true
+        Destinations:
+          - CloudWatchLogsLogGroup: { LogGroupArn: !GetAtt TriageWorkflowLogGroup.Arn }
+      Policies:
+        - DynamoDBReadPolicy: { TableName: !Ref TriageTable }
+        - LambdaInvokePolicy: { FunctionName: !Ref TranscribeFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref RiskFetchFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref RulesFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref AgentFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref ReplyFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref EscalateFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref LogEventFunction }
+        - Statement:
+            - Effect: Allow
+              Action: [translate:TranslateText]
+              Resource: "*"
+
+  TriageWorkflowLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/vendedlogs/states/${AWS::StackName}-TriageWorkflow"
+      RetentionInDays: 14
+
+  # --- Daily control-trend drift check-ins (Brain thread's drift_engine.py hook) ---
+  # Proactive, piggybacked on the same 06:00/18:00 IST Scheduler mechanism
+  # the risk check below uses (resolved with the Brain thread 2026-12-18) --
+  # see CheckinAskSchedule/CheckinSweepSchedule further down and
+  # drift_handler.py's module docstring.
+
+  DriftCheckFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../functions/workflow
+      Handler: drift_handler.lambda_handler
+      Timeout: 60
+      Layers: [!Ref SharedCodeLayer]
+      Environment:
+        Variables:
+          PYTHONPATH: /opt/python/common:/opt/python/triage:/opt/python/escalation:/opt/python/reply
+          DDB_TABLE_NAME: !Ref TriageTable
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref TriageTable }
+        - Statement:
+            - Effect: Allow
+              Action: [bedrock:InvokeModel, polly:SynthesizeSpeech, translate:TranslateText]
+              Resource: "*"
+
+  # --- Proactive risk check-ins (T2.4) ---------------------------------------
+
+  ProactiveCheckFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../functions/proactive
+      Handler: scheduled_check_handler.lambda_handler
+      Timeout: 60
+      Layers: [!Ref SharedCodeLayer]
+      Environment:
+        Variables:
+          PYTHONPATH: /opt/python/common:/opt/python/risk:/opt/python/reply
+          DDB_TABLE_NAME: !Ref TriageTable
+          WAQI_TOKEN: !Ref WaqiToken
+          OWM_API_KEY: !Ref OwmApiKey
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref TriageTable }
+        - Statement:
+            - Effect: Allow
+              Action: [polly:SynthesizeSpeech, translate:TranslateText]
+              Resource: "*"
+
+  MorningRiskCheckSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub "${AWS::StackName}-morning-risk-check"
+      ScheduleExpression: "cron(0 6 * * ? *)"
+      ScheduleExpressionTimezone: Asia/Kolkata
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: !GetAtt ProactiveCheckFunction.Arn
+        RoleArn: !GetAtt SchedulerInvokeRole.Arn
+
+  EveningRiskCheckSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub "${AWS::StackName}-evening-risk-check"
+      ScheduleExpression: "cron(0 18 * * ? *)"
+      ScheduleExpressionTimezone: Asia/Kolkata
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: !GetAtt ProactiveCheckFunction.Arn
+        RoleArn: !GetAtt SchedulerInvokeRole.Arn
+
+  SchedulerInvokeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: InvokeProactiveCheck
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: [!GetAtt ProactiveCheckFunction.Arn, !GetAtt DriftCheckFunction.Arn]
+
+  ProactiveSchedulerPermissionMorning:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ProactiveCheckFunction
+      Action: lambda:InvokeFunction
+      Principal: scheduler.amazonaws.com
+      SourceArn: !GetAtt MorningRiskCheckSchedule.Arn
+
+  ProactiveSchedulerPermissionEvening:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref ProactiveCheckFunction
+      Action: lambda:InvokeFunction
+      Principal: scheduler.amazonaws.com
+      SourceArn: !GetAtt EveningRiskCheckSchedule.Arn
+
+  # --- Daily check-in ask/sweep, same proactive loop as the risk check above,
+  # resolved with the Brain thread 2026-12-18 (see drift_handler.py's
+  # docstring): ask at 06:00, sweep for no-reply at 18:00.
+
+  CheckinAskSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub "${AWS::StackName}-checkin-ask"
+      ScheduleExpression: "cron(0 6 * * ? *)"
+      ScheduleExpressionTimezone: Asia/Kolkata
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: !GetAtt DriftCheckFunction.Arn
+        RoleArn: !GetAtt SchedulerInvokeRole.Arn
+        Input: '{"mode": "ask"}'
+
+  CheckinSweepSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub "${AWS::StackName}-checkin-sweep"
+      ScheduleExpression: "cron(0 18 * * ? *)"
+      ScheduleExpressionTimezone: Asia/Kolkata
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: !GetAtt DriftCheckFunction.Arn
+        RoleArn: !GetAtt SchedulerInvokeRole.Arn
+        Input: '{"mode": "sweep"}'
+
+  DriftSchedulerPermissionAsk:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref DriftCheckFunction
+      Action: lambda:InvokeFunction
+      Principal: scheduler.amazonaws.com
+      SourceArn: !GetAtt CheckinAskSchedule.Arn
+
+  DriftSchedulerPermissionSweep:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref DriftCheckFunction
+      Action: lambda:InvokeFunction
+      Principal: scheduler.amazonaws.com
+      SourceArn: !GetAtt CheckinSweepSchedule.Arn
+
+  # --- Web fallback interface (EXECUTION.md T0.2 risk mitigation) -----------
+  # "If [WhatsApp is] blocked after 90 min: switch to fallback: a one-page
+  # web app with a record button -> API Gateway -> same workflow." Hits the
+  # exact same TriageWorkflow via StartSyncExecution. WebsiteBucket hosts
+  # web/index.html as a public static website (judges need a URL, not a
+  # local file) -- deploy it after `sam deploy` with:
+  #   aws s3 cp ../web/index.html s3://<WebsiteBucketNameOut output>/index.html
+  # (one command, matching index.html's own window.TRIAGE_API_BASE setting
+  # to WebApiUrl's output -- no build step, per s's "without overdoing it" rule).
+
+  WebsiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-web-${AWS::AccountId}"
+      WebsiteConfiguration:
+        IndexDocument: index.html
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        BlockPublicPolicy: false
+        IgnorePublicAcls: false
+        RestrictPublicBuckets: false
+
+  WebsiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebsiteBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: s3:GetObject
+            Resource: !Sub "${WebsiteBucket.Arn}/*"
+
+  WebApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        # Scoped to this stack's own web fallback page, not "*" -- a judge's
+        # browser tab open to a different site can't call this API.
+        AllowOrigins: [!Sub "http://${WebsiteBucket}.s3-website.${AWS::Region}.amazonaws.com"]
+        AllowMethods: ["POST", "OPTIONS"]
+        AllowHeaders: ["Content-Type"]
+      DefaultRouteSettings:
+        # Hackathon-demo throttle, not load-tested -- cheap guard against a
+        # single bad actor hammering states:StartSyncExecution (billed) or
+        # the presigned-upload-url endpoint.
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+
+  WebIngestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../functions/web
+      Handler: ingest_handler.lambda_handler
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref TriageWorkflow
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: states:StartSyncExecution
+              Resource: !Ref TriageWorkflow
+      Events:
+        Triage:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WebApi
+            Path: /triage
+            Method: post
+
+  WebUploadUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../functions/web
+      Handler: upload_url_handler.lambda_handler
+      Environment:
+        Variables:
+          AUDIO_BUCKET_NAME: !Ref AudioBucket
+      Policies:
+        - S3CrudPolicy: { BucketName: !Ref AudioBucket }
+      Events:
+        UploadUrl:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref WebApi
+            Path: /upload-url
+            Method: post
+
+Outputs:
+  WebApiUrl:
+    Value: !Sub "https://${WebApi}.execute-api.${AWS::Region}.amazonaws.com"
+  WebsiteUrl:
+    Value: !GetAtt WebsiteBucket.WebsiteURL
+  WebsiteBucketNameOut:
+    Value: !Ref WebsiteBucket
+  TriageWorkflowArn:
+    Value: !Ref TriageWorkflow
+  TriageTableName:
+    Value: !Ref TriageTable
+  AudioBucketNameOut:
+    Value: !Ref AudioBucket

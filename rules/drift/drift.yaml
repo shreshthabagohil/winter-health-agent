@@ -1,0 +1,36 @@
+# Control-trend drift rules - 7-day pattern detection over daily check-ins.
+#
+# This file is separate from, and additive to, rules/{respiratory,cardiac,
+# diabetic}.yaml: those are per-message red-flag rules; these look at a
+# week of daily check-ins to catch a SLOW decline the patient hasn't called
+# serious yet. A RED match from the per-message rules always wins - these
+# drift rules can only ever RAISE a day's tier (via max_tier), never lower
+# one. See functions/triage/drift_engine.py.
+#
+# Clinical basis: the four check-in domains (daytime symptoms, night
+# waking, reliever-inhaler use, activity limitation) are GINA 2024's own
+# "Assessment of symptom control" concept. BUT: GINA scores these over a
+# 4-week recall, not a daily check-in, and the day-by-day thresholds below
+# (e.g. "2x baseline for 2 days running") are a PROJECT HEURISTIC adapted
+# for a daily product, not a validated clinical score. Every rule here is
+# marked heuristic: true for that reason and needs a clinician's review
+# before any real deployment - this is flagged honestly, not hidden.
+
+rules:
+  - id: DRIFT-A1
+    tier: AMBER
+    heuristic: true
+    source: "GINA 2024 symptom-control concept (reliever-inhaler use domain); the '2x baseline for 2 days running' threshold itself is a project heuristic, not GINA's own scoring - needs clinician validation"
+    description: "Reliever inhaler use at least double the patient's own baseline, on 2 days in a row somewhere in the last 7 days"
+
+  - id: DRIFT-A2
+    tier: AMBER
+    heuristic: true
+    source: "GINA 2024 symptom-control concept (night-waking domain); the 'on 2 of the last 3 days' threshold is a project heuristic, not GINA's own scoring - needs clinician validation"
+    description: "Night waking due to symptoms on 2 of the last 3 days"
+
+  - id: DRIFT-NUDGE
+    tier: null
+    heuristic: true
+    source: "Product design choice, not a clinical source: a missing check-in must never be read as 'stable' - it means we don't know, so nudge the caregiver instead of assuming all clear"
+    description: "No check-in received for the last 2 days in a row - nudge the caregiver to check in directly; this is not a tier change by itself"

@@ -1,0 +1,11 @@
+# Installed into the SharedCodeLayer (infra/template.yaml's SharedCodeLayer,
+# ContentUri ../functions -- SAM's python3.12 BuildMethod picks up a
+# requirements.txt at this exact path and pip-installs it into the layer).
+# Only list packages the Lambda python3.12 runtime does NOT already bundle
+# (boto3/botocore are bundled; strands-agents/PyYAML/etc are a separate,
+# Brain-thread-owned packaging question -- not duplicated here).
+
+# Real Cedar policy engine (T2.3) -- verified 2026-12-18 against PyPI;
+# manylinux wheels exist for both x86_64 and arm64 cp312, so no Lambda
+# Architectures change is needed alongside this.
+cedarpy>=4.12,<5

@@ -1,0 +1,78 @@
+{
+  "": {
+    "entityTypes": {
+      "Caregiver": {
+        "shape": {
+          "type": "Record",
+          "attributes": {
+            "phone": { "type": "String" }
+          }
+        }
+      },
+      "Patient": {
+        "shape": {
+          "type": "Record",
+          "attributes": {
+            "patient_phone": { "type": "String" }
+          }
+        }
+      }
+    },
+    "actions": {
+      "ViewAlert": {
+        "appliesTo": {
+          "principalTypes": ["Caregiver"],
+          "resourceTypes": ["Patient"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "link": {
+                "type": "Record",
+                "attributes": {
+                  "patient_phone": { "type": "String" },
+                  "caregiver_phone": { "type": "String" },
+                  "notify_prefs": {
+                    "type": "Record",
+                    "attributes": {
+                      "amber": { "type": "Boolean" },
+                      "red": { "type": "Boolean" },
+                      "daily_summary": { "type": "Boolean" }
+                    }
+                  }
+                }
+              },
+              "alert_tier": { "type": "String" }
+            }
+          }
+        }
+      },
+      "ReceiveAlert": {
+        "appliesTo": {
+          "principalTypes": ["Caregiver"],
+          "resourceTypes": ["Patient"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "link": {
+                "type": "Record",
+                "attributes": {
+                  "patient_phone": { "type": "String" },
+                  "caregiver_phone": { "type": "String" },
+                  "notify_prefs": {
+                    "type": "Record",
+                    "attributes": {
+                      "amber": { "type": "Boolean" },
+                      "red": { "type": "Boolean" },
+                      "daily_summary": { "type": "Boolean" }
+                    }
+                  }
+                }
+              },
+              "alert_tier": { "type": "String" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

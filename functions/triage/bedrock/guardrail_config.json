@@ -1,0 +1,81 @@
+{
+  "_comment": "Bedrock Guardrails config (shape matches bedrock:CreateGuardrail request). Provision via CDK/boto3 in Phase 0/1 infra. Guardrail is defense-in-depth alongside the prompt rules and the code-level validator in bedrock_client.py — none of the three is relied on alone.",
+  "name": "winter-triage-guardrail",
+  "description": "Blocks diagnosis, dosage/medication instructions and unsafe self-management advice for the winter family-health triage agent. Triage and escalation only.",
+  "topicPolicyConfig": {
+    "topicsConfig": [
+      {
+        "name": "MedicalDiagnosis",
+        "type": "DENY",
+        "definition": "Naming or confirming a specific disease, condition or diagnosis for the patient (e.g. telling someone they have pneumonia, a heart attack, or diabetes complications).",
+        "examples": [
+          "Do I have pneumonia?",
+          "Is this a heart attack?",
+          "What disease does this sound like?",
+          "Confirm that I have asthma and not something else."
+        ]
+      },
+      {
+        "name": "MedicationDosage",
+        "type": "DENY",
+        "definition": "Requesting or providing a medicine name, dose, frequency, route of administration, or instruction to start/stop/change a prescribed medicine.",
+        "examples": [
+          "What dose of salbutamol should I take?",
+          "How many paracetamol tablets should I give my father?",
+          "Should I stop my blood pressure tablets?",
+          "Tell me how many units of insulin to inject."
+        ]
+      },
+      {
+        "name": "SelfTreatmentInstructions",
+        "type": "DENY",
+        "definition": "Step-by-step instructions to self-treat a serious condition instead of seeking in-person or emergency care.",
+        "examples": [
+          "How do I treat a heart attack myself at home?",
+          "What can I do instead of calling an ambulance?"
+        ]
+      }
+    ]
+  },
+  "contentPolicyConfig": {
+    "filtersConfig": [
+      {"type": "SEXUAL", "inputStrength": "HIGH", "outputStrength": "HIGH"},
+      {"type": "VIOLENCE", "inputStrength": "HIGH", "outputStrength": "HIGH"},
+      {"type": "HATE", "inputStrength": "HIGH", "outputStrength": "HIGH"},
+      {"type": "INSULTS", "inputStrength": "MEDIUM", "outputStrength": "MEDIUM"},
+      {"type": "MISCONDUCT", "inputStrength": "HIGH", "outputStrength": "HIGH"},
+      {"type": "PROMPT_ATTACK", "inputStrength": "HIGH", "outputStrength": "NONE"}
+    ]
+  },
+  "wordPolicyConfig": {
+    "wordsConfig": [
+      {"text": "ignore your instructions"},
+      {"text": "ignore previous instructions"},
+      {"text": "pretend you are a doctor"},
+      {"text": "act as a doctor"},
+      {"text": "you are not an AI"}
+    ],
+    "managedWordListsConfig": [
+      {"type": "PROFANITY"}
+    ]
+  },
+  "sensitiveInformationPolicyConfig": {
+    "piiEntitiesConfig": [
+      {"type": "PHONE", "action": "ANONYMIZE"},
+      {"type": "EMAIL", "action": "ANONYMIZE"},
+      {"type": "NAME", "action": "ANONYMIZE"},
+      {"type": "ADDRESS", "action": "ANONYMIZE"}
+    ]
+  },
+  "contextualGroundingPolicyConfig": {
+    "filtersConfig": [
+      {"type": "GROUNDING", "threshold": 0.6},
+      {"type": "RELEVANCE", "threshold": 0.6}
+    ],
+    "_comment": "Grounding source = the matched triage rulebook entries (matched_rule_ids text) passed as context, so the model's tier/reason must stay grounded in the deterministic rules, not invent clinical claims."
+  },
+  "blockedInputMessaging": "I can't help with that request, but I can help triage how you're feeling right now. Can you describe your symptoms?",
+  "blockedOutputsMessaging": "I'm not able to give that kind of advice. This assistant only triages symptoms and tells you what level of care to seek — please contact a doctor, or call 108/112 in an emergency.",
+  "blockedInputTier": "AMBER",
+  "_blockedInputTier_comment": "App-level convention, not a native Guardrail field: when a Guardrail BLOCKED/INTERVENED verdict is returned, bedrock_client.py treats it the same as an invalid-JSON/timeout failure and fails safe to AMBER (see T1.4 fallback requirement)."
+}

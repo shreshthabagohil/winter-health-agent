@@ -1,0 +1,61 @@
+# Diabetic triage rules (breadth) — early/undiagnosed diabetics missing warning patterns,
+# worsened by winter cold + infection raising blood sugar.
+# Sources: ADA (American Diabetes Association) hypoglycaemia/hyperglycaemia and DKA warning signs.
+#
+# DEFENSE IN DEPTH - local-language patterns: see respiratory.yaml's header
+# note. Same caveat applies here - best-effort, common terms only, not
+# reviewed by a native speaker, backstop only (primary path is Translate).
+
+rules:
+  - id: DIAB-R1
+    condition: diabetic
+    tier: RED
+    source: "ADA — severe hypo/hyperglycaemia emergency signs"
+    description: "Confusion, unconsciousness or seizure"
+    any_of:
+      - "confus(ed|ion)"
+      - "unconscious"
+      - "seizure"
+      - "fit(ting)?s?"
+      - "not (responding|waking up)"
+      - "behosh"
+      - "बेहोश"
+
+  - id: DIAB-R2
+    condition: diabetic
+    tier: RED
+    source: "ADA — diabetic ketoacidosis (DKA) warning signs"
+    description: "Vomiting with rapid/deep breathing, or fruity-smelling breath (possible DKA)"
+    all_of:
+      - any_of: ["vomit(ing)?", "throwing up", "ulti", "उल्टी"]
+      - any_of: ["rapid breathing", "breathing.*fast", "deep breathing", "fruity (smelling )?breath", "breath smells (sweet|fruity)"]
+
+  - id: DIAB-A1
+    condition: diabetic
+    tier: AMBER
+    source: "ADA — hypoglycaemia warning signs"
+    description: "Shaking, sweating and hunger together (possible low blood sugar)"
+    all_of:
+      - any_of: ["shak(y|ing|es)", "tremb(ling|le)"]
+      - any_of: ["sweating", "cold sweat"]
+      - any_of: ["hungry", "hunger", "feel like eating"]
+
+  - id: DIAB-A2
+    condition: diabetic
+    tier: AMBER
+    source: "ADA — hyperglycaemia warning signs"
+    description: "Excessive thirst, frequent urination and fatigue together (possible high blood sugar)"
+    all_of:
+      - any_of: ["(very |excessive(ly)? )?thirsty", "drinking (a lot|lots) of water"]
+      - any_of: ["urinat(e|ing) (a lot|frequently|often)", "peeing (a lot|frequently|often)", "going to the toilet (a lot|often|frequently)"]
+      - any_of: ["tired", "fatigue(d)?", "exhausted", "weak(ness)?"]
+
+  - id: DIAB-A3
+    condition: diabetic
+    tier: AMBER
+    source: "ADA — hyperglycaemia secondary signs"
+    description: "Blurred vision and headache with increased thirst"
+    all_of:
+      - any_of: ["blurr(y|ed) vision", "vision.*blurr(y|ed)", "can.?t see (clearly|properly)"]
+      - any_of: ["headache", "head ache"]
+      - any_of: ["thirsty", "thirst"]
