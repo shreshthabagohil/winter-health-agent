@@ -36,13 +36,14 @@ def test_near_miss_isolated_mild_arm_ache_is_amber_not_red():
     assert "CARD-A1" in result.matched_rule_ids
 
 
-def test_near_miss_breathless_fever_cough_is_amber_not_dismissed_as_flare():
+def test_near_miss_breathless_fever_cough_is_escalated_not_dismissed_as_flare():
     # The core clinical danger this product targets (PRD problem statement):
     # a winter chest infection looks like a normal flare. It must be flagged,
     # not treated as GREEN "just use your inhaler."
+    # With viral rules, fever+breathless correctly escalates to RED (VIRAL-R1).
     result = triage("I have a fever and I'm breathless, with a cough for 5 days.")
-    assert result.tier == "AMBER"
-    assert "RESP-A1" in result.matched_rule_ids
+    assert result.tier == "RED"
+    assert "VIRAL-R1" in result.matched_rule_ids
 
 
 def test_near_miss_stable_angina_pattern_is_amber_not_red():

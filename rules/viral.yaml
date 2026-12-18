@@ -1,0 +1,94 @@
+# Winter viral illness triage rules (flu, viral fever, dengue-like, immune-related).
+# Sources: WHO IMCI (Integrated Management of Childhood Illness) danger signs,
+#          CDC influenza emergency warning signs, ICMR clinical guidelines.
+# Covers: influenza, viral fever, secondary bacterial infection red flags,
+#         immunosuppressed patient escalation.
+# tier: GREEN (default, no match) < AMBER < RED
+
+rules:
+  - id: VIRAL-R1
+    condition: viral
+    tier: RED
+    source: "WHO IMCI / CDC influenza emergency warning signs"
+    description: "Difficulty breathing or chest pain with fever (possible pneumonia or severe flu)"
+    all_of:
+      - any_of: ["fever", "high temperature", "bukhar", "बुखार", "taav"]
+      - any_of: ["difficulty breathing", "breathless", "chest pain", "can.?t breathe", "saans nahi aa rahi", "सांस नहीं आ रही"]
+
+  - id: VIRAL-R2
+    condition: viral
+    tier: RED
+    source: "CDC influenza emergency warning signs"
+    description: "Persistent vomiting with inability to keep fluids down"
+    all_of:
+      - any_of: ["vomit(ing)?", "throwing up", "ulti", "उल्टी"]
+      - any_of: ["can.?t keep (fluids?|water|anything) down", "not able to drink", "dehydrat(ed|ion)", "pani nahi rakh pa raha"]
+
+  - id: VIRAL-R3
+    condition: viral
+    tier: RED
+    source: "WHO danger signs / CDC"
+    description: "Confusion, drowsiness or unresponsiveness with fever"
+    all_of:
+      - any_of: ["fever", "high temperature", "bukhar", "बुखार"]
+      - any_of: ["confus(ed|ion)", "drowsy", "not responding", "unconscious", "won.?t wake", "behosh", "बेहोश"]
+
+  - id: VIRAL-R4
+    condition: viral
+    tier: RED
+    source: "ICMR / clinical practice — immunosuppressed fever escalation"
+    description: "Any fever in a patient on immunosuppressants or steroids (infection risk elevated)"
+    all_of:
+      - any_of: ["fever", "high temperature", "bukhar", "बुखार", "feeling feverish"]
+      - any_of: ["immunosuppress", "on steroids", "taking steroids", "steroid (medication|medicine)", "transplant (patient|recipient)", "chemotherapy", "on prednisone", "prednisolone"]
+
+  - id: VIRAL-R5
+    condition: viral
+    tier: RED
+    source: "WHO IMCI — danger sign for severe dehydration"
+    description: "Sunken eyes or skin pinch stays up (severe dehydration in fever)"
+    any_of:
+      - "sunken eyes"
+      - "skin (pinch|fold).*(stays|remains|doesn.?t go back)"
+      - "very dry (mouth|lips)"
+      - "no (urine|urination|pee) (for|in) (many|several|6|8|10|12) hours"
+
+  - id: VIRAL-A1
+    condition: viral
+    tier: AMBER
+    source: "CDC — flu symptoms that improve then return worse"
+    description: "Symptoms improved then returned with fever and worse cough (possible secondary bacterial infection)"
+    any_of:
+      - "(got better|improved|was improving).*(fever|cough).*(came back|returned|worse)"
+      - "fever.*went away.*(came back|returned)"
+      - "was getting better but now (fever|cough) (is )?back"
+
+  - id: VIRAL-A2
+    condition: viral
+    tier: AMBER
+    source: "ICMR / WHO — persistent high fever"
+    description: "High fever lasting more than 3 days despite medication"
+    any_of:
+      - "(high )?fever.*(3|three|4|four|5|five|[4-9]) days"
+      - "fever (for|since) (the past |the last )?(3|three|4|four|5|five) days"
+      - "fever (not|won.?t|hasn.?t) (going|come|gone) down"
+      - "bukhar.*din"
+
+  - id: VIRAL-A3
+    condition: viral
+    tier: AMBER
+    source: "Clinical — rash or neck stiffness with fever (rule out meningitis/dengue)"
+    description: "Fever with rash or stiff neck"
+    all_of:
+      - any_of: ["fever", "high temperature", "bukhar", "बुखार"]
+      - any_of: ["rash", "spots on (the )?(skin|body)", "red spots", "neck (is )?(stiff|rigid)", "can.?t (move|bend) (the |my )?neck"]
+
+  - id: VIRAL-A4
+    condition: viral
+    tier: AMBER
+    source: "Clinical — body pain + high fever pattern common in Indian winters"
+    description: "Severe body ache with high fever and chills (classic viral fever pattern, monitor closely)"
+    all_of:
+      - any_of: ["body ache", "body pain", "badan dard", "बदन दर्द", "joint pain", "jodo mein dard"]
+      - any_of: ["high fever", "fever.*10[2-5]", "fever.*(39|40|41)", "bahut bukhar"]
+      - any_of: ["chill(s)?", "shivering", "thandi lag rahi", "ठंडी लग रही", "kaanp raha"]
