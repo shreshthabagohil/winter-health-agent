@@ -8,8 +8,8 @@
 # prednisolone 10mg, metoprolol 50mg. symptoms: ..."
 # So these rules' all_of clauses can match medication names + symptoms.
 #
-# Sources: PMC7084124 (steroid-diabetes interaction), AAFP (beta-blocker
-# contraindications), ADA (sick-day rules), AHA (cold+cardiac), GINA
+# Sources: PMC7084124 (steroid-diabetes interaction), GINA 2024 Box 3-8
+# (beta-blocker contraindication in asthma), ADA (sick-day rules), AHA (cold+cardiac), GINA
 # (aspirin-exacerbated respiratory disease).
 #
 # PROTOTYPE HEURISTIC: based on published clinical guidelines, NOT
@@ -30,7 +30,7 @@ rules:
   - id: INTER-R2
     condition: interaction
     tier: RED
-    source: "GINA / AAFP — beta-blockers worsen bronchospasm"
+    source: "GINA 2024 Box 3-8 — beta-blockers contraindicated in asthma"
     description: "Patient on beta-blockers with acute breathing difficulty (beta-blockers block bronchodilator response)"
     all_of:
       - any_of: ["beta.?block", "metoprolol", "atenolol", "propranolol", "bisoprolol", "carvedilol"]
